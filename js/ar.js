@@ -214,27 +214,34 @@ async function startAR() {
   }
 
   try {
-    // Selalu bangun ulang scene supaya MindAR mulai dari state bersih
+      // Matikan MindAR lama dulu (kalau ada)
+    const old = document.querySelector('a-scene');
+    const oldSys = old && old.systems && old.systems['mindar-image-system'];
+    try { if (oldSys && oldSys.video) await oldSys.stop(); } catch (e) {}
+
+    // Bangun ulang scene
     const scene = rebuildARScene();
     if (!scene) throw new Error('A-Frame scene not found');
 
     scene.style.display = 'block';
     await waitForSceneReady(scene);
 
-    // Listener target — aman karena scene baru, tidak ada listener lama menumpuk
-    scene.addEventListener('targetFound', handleMarkerFound, { once: false });
-    scene.addEventListener('targetLost', handleMarkerLost, { once: false });
+    // Tunggu MindAR benar-benar siap
+    const mindarSystem = scene.systems && scene.systems['mindar-image-system'];
+    for (let i = 0; i < 100 && (!mindarSystem || !mindarSystem.ui); i++) {
+      await new Promise(r => setTimeout(r, 100));
+    }
+    if (!mindarSystem || !mindarSystem.ui) throw new Error('MindAR belum siap');
+
+    // Listener
+    scene.addEventListener('targetFound', handleMarkerFound);
+    scene.addEventListener('targetLost', handleMarkerLost);
     scene.addEventListener('arReady', () => console.log('[MindAR] READY'));
     scene.addEventListener('arError', (e) => console.error('[MindAR] ERROR:', e.detail));
 
-    const mindarSystem = scene.systems && scene.systems['mindar-image-system'];
-    if (mindarSystem) {
-      AppState.arSystem = mindarSystem;
-      await AppState.arSystem.start();
-    } else {
-      // Fallback: play the scene
-      scene.play && scene.play();
-    }
+    // Start
+    AppState.arSystem = mindarSystem;
+    await AppState.arSystem.start();
 
     AppState.arRunning = true;
     if (startOverlay) startOverlay.style.display = 'none';
