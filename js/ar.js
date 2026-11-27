@@ -327,6 +327,16 @@ async function stopAR() {
   await stopARInternal();
   showScreen('screen-home');
 }
+// Tombol Kembali di layar AR:
+// - Sedang foto beku → balik ke kamera AR live
+// - Sedang kamera live → balik ke Beranda
+async function handleARBack() {
+  if (AppState.arFrozen) {
+    resumeARLive();
+    return;
+  }
+  await stopAR();
+}
 
 function handleMarkerFound(event) {
   const infoPanel = document.getElementById('ar-info-panel');
