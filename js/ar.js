@@ -1,4 +1,3 @@
-
 /* ============================================================
    MAPPING TARGET AR -> KATEGORI SAMPAH
    Urutan HARUS sama persis dengan targetIndex di index.html
@@ -41,7 +40,6 @@ if (window.AFRAME && !AFRAME.components['fit-model']) {
       if (!mesh) return;
 
       // Lepas sementara dari parent supaya bounding box dihitung di ruang lokal model
-      // (bukan ikut transform marker MindAR)
       const parent = mesh.parent;
       if (parent) parent.remove(mesh);
       mesh.position.set(0, 0, 0);
@@ -63,8 +61,6 @@ if (window.AFRAME && !AFRAME.components['fit-model']) {
       mesh.scale.setScalar(scale);
       mesh.position.copy(center).multiplyScalar(-scale);
 
-      const fmt = (n) => Number(n.toPrecision(3));
-      // console.log(`[AR] fit-model #${this.el.id}: ukuran asli ${fmt(size.x)} × ${fmt(size.y)} × ${fmt(size.z)}, skala ×${fmt(scale)}`);
       if (!Number.isFinite(scale)) console.warn(`[AR] ⚠️ #${this.el.id}: skala tidak valid — model tidak akan terlihat`);
     },
   });
@@ -73,14 +69,9 @@ if (window.AFRAME && !AFRAME.components['fit-model']) {
 /* ============================================================
    AR SCAN
    ============================================================
-   CATATAN PERBAIKAN BUG "kamera macet setelah back & buka lagi":
-   MindAR + A-Frame menyimpan state internal (video element, stream,
-   processing loop) di dalam system 'mindar-image-system'. Memanggil
-   .stop() lalu .start() lagi pada instance yang SAMA seringkali
-   gagal membuka ulang kamera dengan baik (perlu refresh manual).
-   Solusi: setiap kali AR dibuka & dimulai, elemen <a-scene> lama
-   dibongkar total dan dibangun ulang dari template asli, sehingga
-   MindAR selalu mendapat state yang benar-benar bersih.
+   Setiap kali AR dimulai, elemen <a-scene> lama dibongkar total dan
+   dibangun ulang dari template asli, supaya MindAR selalu mendapat
+   state yang bersih (mencegah kamera macet setelah back & buka lagi).
    ============================================================ */
 
 // Template asli <a-scene> disimpan sekali di awal (sebelum ada modifikasi apapun)
@@ -128,21 +119,12 @@ function rebuildARScene() {
 
 /* ============================================================
    DEBUG LOG — buka DevTools (F12) → Console, filter "[AR"
-   Menampilkan status download tiap file .glb, model yang gagal
-   di-parse, ukuran model, dan marker yang terdeteksi.
    ============================================================ */
 function attachARDebugLogs(scene) {
   if (!scene || scene.dataset.debugReady) return;
   scene.dataset.debugReady = '1';
 
   const status = {}; // id model → baris tabel ringkasan
-  const printSummary = () => {
-    const rows = Object.values(status);
-    // if (rows.every((r) => r.model !== '⏳')) {
-    //   console.log('[AR] Ringkasan model 3D:');
-    //   console.table(rows);
-    // }
-  };
 
   scene.querySelectorAll('a-asset-item').forEach((item) => {
     const src = item.getAttribute('src');
@@ -151,7 +133,6 @@ function attachARDebugLogs(scene) {
     item.addEventListener('loaded', () => {
       const bytes = item.data && item.data.byteLength;
       status[item.id].download = `✅ ${bytes ? (bytes / 1048576).toFixed(1) + ' MB' : 'ok'}`;
-      // console.log(`[AR] ✅ Download OK: ${src}`);
     });
     item.addEventListener('error', (e) => {
       const xhr = e.detail && e.detail.xhr;
@@ -159,13 +140,11 @@ function attachARDebugLogs(scene) {
       status[item.id].download = `❌ ${code}`;
       status[item.id].model = '❌ tidak dimuat';
       console.error(`[AR] ❌ Download GAGAL (${code}): ${src} — cek nama file di assets/models/`, e.detail);
-      printSummary();
     });
   });
 
   scene.querySelectorAll('a-gltf-model').forEach((model) => {
     const assetId = (model.getAttribute('src') || '').replace('#', '');
-    // Baca dari atribut mentah ("targetIndex: 0") — komponennya mungkin belum ter-init
     const anchor = model.closest('[mindar-image-target]');
     const rawTarget = anchor ? anchor.attributes['mindar-image-target'].value : '';
     const targetIndex = (rawTarget.match(/targetIndex:\s*(\d+)/) || [])[1] ?? '?';
@@ -176,29 +155,37 @@ function attachARDebugLogs(scene) {
       let meshCount = 0;
       if (mesh) mesh.traverse((o) => { if (o.isMesh) meshCount++; });
       if (status[assetId]) status[assetId].model = `✅ ${meshCount} mesh`;
-      // console.log(`[AR] ✅ Model siap: #${model.id} (target ${targetIndex}), ${meshCount} mesh`);
       if (!meshCount) console.warn(`[AR] ⚠️ #${model.id} tidak punya mesh — model akan kosong/tidak terlihat`);
-      printSummary();
     });
     model.addEventListener('model-error', (e) => {
       if (status[assetId]) status[assetId].model = '❌ gagal parse';
       console.error(`[AR] ❌ Model GAGAL di-parse: #${model.id} (target ${targetIndex})`, e.detail);
-      printSummary();
     });
   });
 }
 
-// Tunggu sampai a-scene benar-benar siap (systems ter-init) sebelum start()
-function waitForSceneReady(scene) {
+// Tunggu a-scene selesai memuat (termasuk semua asset .glb).
+// Timeout 30 detik, karena ada 10 model dan sinyal HP bisa lambat.
+function waitForSceneReady(scene, timeoutMs = 30000) {
   return new Promise((resolve) => {
-    if (!scene) return resolve();
-    if (scene.hasLoaded) return resolve();
-    let done = false;
-    const finish = () => { if (!done) { done = true; resolve(); } };
-    scene.addEventListener('loaded', finish, { once: true });
-    // Jaga-jaga kalau event 'loaded' tidak terpicu (mis. asset lambat)
-    setTimeout(finish, 2500);
+    if (!scene || scene.hasLoaded) return resolve();
+    const timer = setTimeout(resolve, timeoutMs);
+    scene.addEventListener('loaded', () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
   });
+}
+
+// Ambil ulang sistem MindAR di setiap putaran sampai benar-benar siap
+async function waitForMindARSystem(scene, timeoutMs = 30000) {
+  const startTime = performance.now();
+  while (performance.now() - startTime < timeoutMs) {
+    const sys = scene.systems && scene.systems['mindar-image-system'];
+    if (sys && sys.ui) return sys;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return null;
 }
 
 async function startAR() {
@@ -214,7 +201,7 @@ async function startAR() {
   }
 
   try {
-      // Matikan MindAR lama dulu (kalau ada)
+    // Matikan MindAR lama dulu (kalau ada)
     const old = document.querySelector('a-scene');
     const oldSys = old && old.systems && old.systems['mindar-image-system'];
     try { if (oldSys && oldSys.video) await oldSys.stop(); } catch (e) {}
@@ -224,14 +211,12 @@ async function startAR() {
     if (!scene) throw new Error('A-Frame scene not found');
 
     scene.style.display = 'block';
+    if (startBtn) startBtn.textContent = '⏳ Memuat model 3D...';
     await waitForSceneReady(scene);
 
-    // Tunggu MindAR benar-benar siap
-    const mindarSystem = scene.systems && scene.systems['mindar-image-system'];
-    for (let i = 0; i < 100 && (!mindarSystem || !mindarSystem.ui); i++) {
-      await new Promise(r => setTimeout(r, 100));
-    }
-    if (!mindarSystem || !mindarSystem.ui) throw new Error('MindAR belum siap');
+    // Tunggu MindAR benar-benar siap (dibaca ulang tiap putaran)
+    const mindarSystem = await waitForMindARSystem(scene);
+    if (!mindarSystem) throw new Error('MindAR belum siap, coba lagi');
 
     // Listener
     scene.addEventListener('targetFound', handleMarkerFound);
@@ -240,6 +225,7 @@ async function startAR() {
     scene.addEventListener('arError', (e) => console.error('[MindAR] ERROR:', e.detail));
 
     // Start
+    if (startBtn) startBtn.textContent = '⏳ Membuka kamera...';
     AppState.arSystem = mindarSystem;
     await AppState.arSystem.start();
 
@@ -277,6 +263,7 @@ async function stopARInternal() {
   AppState.arStopping = true;
 
   const startOverlay = document.getElementById('ar-start-overlay');
+  const startBtn = document.getElementById('btn-start-ar');
 
   // Stop rotation
   if (AppState.arRotationInterval) {
@@ -309,6 +296,12 @@ async function stopARInternal() {
   // Show start overlay again
   if (startOverlay) startOverlay.style.display = 'flex';
 
+  // Kembalikan tombol Mulai ke keadaan awal
+  if (startBtn) {
+    startBtn.textContent = '🚀 Mulai Scan AR';
+    startBtn.disabled = false;
+  }
+
   // Hide info panel
   const infoPanel = document.getElementById('ar-info-panel');
   if (infoPanel) infoPanel.classList.add('hidden');
@@ -327,7 +320,8 @@ async function stopAR() {
   await stopARInternal();
   showScreen('screen-home');
 }
-// Tombol Kembali di layar AR:
+
+// Tombol Kembali (panah) di atas layar AR:
 // - Sedang foto beku → balik ke kamera AR live
 // - Sedang kamera live → balik ke Beranda
 async function handleARBack() {
@@ -482,7 +476,7 @@ function setupARDragRotate() {
    1. Tekan 📷 → video kamera di-pause (layar membeku seperti foto)
    2. Frame beku itu di-scan MindAR untuk mencari marker
    3. Model 3D muncul di atas marker pada foto, bisa diputar
-   4. Tekan 🔁 Foto Ulang → kembali ke kamera live
+   4. Tekan 🔁 Foto Ulang (atau panah back) → kembali ke kamera live
    ============================================================ */
 function getARAnchors() {
   return Array.from(document.querySelectorAll('#ar-scene [mindar-image-target]'))
@@ -507,9 +501,7 @@ function setFrozenUI(frozen) {
 }
 
 // Scan frame video yang sedang di-pause (pakai controller internal MindAR).
-// Detektor MindAR hanya membaca kotak kecil (± setengah sisi pendek frame,
-// mis. 256px pada video 640×480), jadi dicoba beberapa posisi:
-// tengah dulu, lalu 9 posisi geser 3×3 (cropDetector.detectMoving berputar sendiri).
+// Dicoba beberapa posisi: tengah dulu, lalu 9 posisi geser 3×3.
 const AR_SCAN_ATTEMPTS = 10;
 
 async function detectTargetInFrozenFrame(system) {
@@ -637,7 +629,6 @@ function resumeARLive() {
   setARStatus('Mencari...');
 }
 
-
 function playARInfo() {
   // Hentikan audio sebelumnya jika ada
   if (typeof stopMateriAudio === 'function') {
@@ -648,7 +639,6 @@ function playARInfo() {
   let fileName = '';
 
   if (info) {
-    // Sesuaikan dengan penamaan file audio Anda, misal mengambil dari label atau category
     fileName = info.label;
   } else {
     showToast('Arahkan kamera ke gambar marker terlebih dahulu.');
@@ -699,7 +689,6 @@ function rotateFunFact() {
   }
 }
 
-
 /* ============================================================
    AR DETECT SOUND — chime pendek pas model 3D muncul
    ============================================================ */
@@ -728,4 +717,3 @@ function playARDetectSound() {
     console.warn('AR detect sound failed:', e);
   }
 }
-  
